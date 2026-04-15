@@ -1,0 +1,310 @@
+openapi: 3.0.3
+info:
+  title: Billing API
+  version: 1.0.0
+  description: API documentation for the billing backend with GePG XML integration and asynchronous control-number workflow.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: x-api-key
+  schemas:
+    BillingIntakeRequest:
+      type: object
+      required:
+        - userID
+        - fullName
+        - customerPhone
+        - customerEmail
+        - customerTin
+        - customerAccount
+        - billDescription
+        - billExpiryDate
+        - package
+        - subscription
+        - amount
+        - paymentMethod
+      example:
+        userID: U123
+        fullName: Jane Doe
+        customerPhone: "255739309394"
+        customerEmail: jane@example.com
+        customerTin: "123456789"
+        customerAccount: ACC-001
+        billDescription: Monthly premium subscription
+        billExpiryDate: "2026-04-30T23:59:59"
+        package: Premium
+        subscription: Monthly
+        amount: 45000
+        paymentMethod: mobile_money
+      properties:
+        userID: { type: string, example: U123 }
+        fullName: { type: string, example: Jane Doe }
+        customerPhone: { type: string, example: "255739309394" }
+        customerEmail: { type: string, format: email, example: jane@example.com }
+        customerTin: { type: string, example: "123456789" }
+        customerAccount: { type: string, example: "ACC-001" }
+        billDescription: { type: string, example: Monthly premium subscription }
+        billExpiryDate: { type: string, format: date-time, example: "2026-04-20T23:59:59" }
+        package: { type: string, example: Premium }
+        subscription: { type: string, example: Monthly }
+        amount: { type: number, format: double, example: 45000 }
+        paymentMethod: { type: string, example: mobile_money }
+    PaymentStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending, paid, failed]
+        note:
+          type: string
+    GePGCallbackRequest:
+      type: object
+      required: [status]
+      oneOf:
+        - required: [controlNumber]
+        - required: [reference]
+      properties:
+        controlNumber:
+          type: string
+          example: 991234567890
+        status:
+          type: string
+          enum: [pending, paid, failed]
+        reference:
+          type: string
+          example: TRX-12345
+        message:
+          type: string
+          example: Payment received
+    BillingIntakeResponseImmediate:
+      type: object
+      properties:
+        message: { type: string, example: Billing intake processed successfully }
+        data:
+          type: object
+          properties:
+            transactionId: { type: integer, example: 24 }
+            customerId: { type: integer, example: 5 }
+            controlNumber: { type: string, example: 991234567890 }
+            status: { type: string, example: pending }
+            gepgReference: { type: string, example: PAY-U123-1776175000000 }
+            reqId: { type: string, example: 20260414173000ABC123 }
+            billId: { type: string, example: PAY-U123-1776175000000 }
+            pendingControl: { type: boolean, example: false }
+        correlationId: { type: string, example: 2f60a5f1-7a7a-4ab3-bc7f-7fc213c04f9f }
+    BillingIntakeResponsePending:
+      type: object
+      properties:
+        message:
+          type: string
+          example: Billing intake accepted; waiting for GePG control number callback
+        data:
+          type: object
+          properties:
+            transactionId: { type: integer, example: 25 }
+            customerId: { type: integer, example: 5 }
+            controlNumber:
+              type: string
+              nullable: true
+              example: null
+            status: { type: string, example: pending }
+            gepgReference: { type: string, example: PAY-U123-1776175100000 }
+            reqId: { type: string, example: 20260414173100DEF456 }
+            billId: { type: string, example: PAY-U123-1776175100000 }
+            pendingControl: { type: boolean, example: true }
+        correlationId: { type: string, example: e0f8bfc8-9f96-4f8b-82e8-2b18f6f5c20b }
+    ReconciliationRunRequest:
+      type: object
+      required: [startDate, endDate]
+      properties:
+        startDate:
+          type: string
+          format: date-time
+        endDate:
+          type: string
+          format: date-time
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        '200':
+          description: Service health response
+  /billing/intake:
+    post:
+      tags: [Billing]
+      summary: Create billing intake and request GePG control number
+      security: [{ ApiKeyAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingIntakeRequest'
+            examples:
+              standard:
+                summary: Full intake payload
+                value:
+                  userID: U123
+                  fullName: Jane Doe
+                  customerPhone: "255739309394"
+                  customerEmail: jane@example.com
+                  customerTin: "123456789"
+                  customerAccount: ACC-001
+                  billDescription: Monthly premium subscription
+                  billExpiryDate: "2026-04-30T23:59:59"
+                  package: Premium
+                  subscription: Monthly
+                  amount: 45000
+                  paymentMethod: mobile_money
+      responses:
+        '201':
+          description: Intake processed with immediate control number
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingIntakeResponseImmediate'
+        '202':
+          description: Intake accepted and waiting for asynchronous control number callback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingIntakeResponsePending'
+        '400':
+          description: Validation error
+        '401':
+          description: Unauthorized
+        '502':
+          description: GePG upstream integration error
+        '503':
+          description: GePG service unavailable
+  /payments/callback:
+    post:
+      tags: [Payments]
+      summary: GePG payment callback endpoint (controlNumber or reference)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GePGCallbackRequest'
+            examples:
+              byControlNumber:
+                summary: Callback with control number
+                value:
+                  controlNumber: "991234567890"
+                  status: paid
+                  reference: PAY-U123-1776175100000
+                  message: Payment received
+              byReference:
+                summary: Callback for pending control workflow
+                value:
+                  reference: PAY-U123-1776175100000
+                  controlNumber: "991234567890"
+                  status: paid
+                  message: Control number assigned asynchronously
+      responses:
+        '200':
+          description: Callback processed or duplicate ignored
+        '404':
+          description: Transaction not found for callback identifier
+  /payments/{controlNumber}/status:
+    patch:
+      tags: [Payments]
+      summary: Update payment status
+      security: [{ ApiKeyAuth: [] }]
+      parameters:
+        - in: path
+          name: controlNumber
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentStatusRequest'
+      responses:
+        '200': { description: Status updated }
+        '404': { description: Transaction not found }
+  /payments/{controlNumber}:
+    get:
+      tags: [Payments]
+      summary: Get payment transaction details
+      security: [{ ApiKeyAuth: [] }]
+      parameters:
+        - in: path
+          name: controlNumber
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Transaction details }
+        '404': { description: Transaction not found }
+  /payments/reference/{reference}:
+    get:
+      tags: [Payments]
+      summary: Get payment transaction by GePG reference (poll pending records)
+      security: [{ ApiKeyAuth: [] }]
+      parameters:
+        - in: path
+          name: reference
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Transaction details by reference }
+        '404': { description: Transaction not found for reference }
+  /payments/history:
+    get:
+      tags: [Payments]
+      summary: Get all transaction histories
+      security: [{ ApiKeyAuth: [] }]
+      responses:
+        '200':
+          description: List of all transactions with status history
+  /reconciliation/run:
+    post:
+      tags: [Reconciliation]
+      summary: Run reconciliation for date range
+      security: [{ ApiKeyAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReconciliationRunRequest'
+      responses:
+        '201': { description: Reconciliation complete }
+  /reconciliation:
+    get:
+      tags: [Reconciliation]
+      summary: List reconciliation runs
+      security: [{ ApiKeyAuth: [] }]
+      responses:
+        '200': { description: Reconciliation list }
+  /reports/subscriptions:
+    get:
+      tags: [Reports]
+      summary: Subscription report
+      security: [{ ApiKeyAuth: [] }]
+      responses:
+        '200': { description: Report data }
+  /reports/payments:
+    get:
+      tags: [Reports]
+      summary: Payments report
+      security: [{ ApiKeyAuth: [] }]
+      responses:
+        '200': { description: Report data }
+  /reports/revenue:
+    get:
+      tags: [Reports]
+      summary: Revenue report
+      security: [{ ApiKeyAuth: [] }]
+      responses:
+        '200': { description: Report data }
